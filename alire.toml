@@ -25,4 +25,10 @@ regexp = { path = "../regexp" }
 
 [[actions]]
 type = "test"
-command = ["sh", "-c", "cd tests && alr build --development && ./bin/awklib_tests"]
+directory = "tests"
+command = ["alr", "build", "--development"]
+
+[[actions]]
+type = "test"
+directory = "tests"
+command = ["./bin/awklib_tests"]

@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+@AGENTS.md
+
 Guidance for AI agents (Claude Code and others) working in this repository.
 
 ## What this is
