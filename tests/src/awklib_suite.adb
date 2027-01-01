@@ -1229,6 +1229,12 @@ package body Awklib_Suite is
          "malformed UTF-8 bytes are preserved as single characters");
       Assert (Awk ("{ gsub(/./, ""X""); print }", Bad & LF) = "XXXXX" & LF,
               "regex over malformed UTF-8 is controlled and character-counted");
+      Assert (Awk ("{ print match($0, /b.c/), RSTART, RLENGTH; gsub(/[^abc]/, ""-""); print }", Bad & LF)
+              = "3 3 3" & LF & "a-b-c" & LF,
+              "a match past a malformed byte is at its own place");
+      Assert (Awk ("{ gsub(/" & Stray & "/, ""!""); print; print match($0, /x*$/), RLENGTH }", Bad & LF)
+              = "a" & Bad_Lead & "b!c" & LF & "6 0" & LF,
+              "a malformed byte in a pattern is matched, and an empty match at the end has its place");
       Assert (Awk ("{ print toupper($0); print tolower($0) }", Bad & LF)
               = "A" & Bad_Lead & "B" & Stray & "C" & LF
               & "a" & Bad_Lead & "b" & Stray & "c" & LF,

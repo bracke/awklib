@@ -1,6 +1,7 @@
 with Ada.Containers.Indefinite_Hashed_Maps;
 with Ada.Strings.Hash;
 with Ada.Strings.Unbounded;   use Ada.Strings.Unbounded;
+with Awklib.Utf8;
 with Regexp;
 
 package body Awklib.Regex is
@@ -35,6 +36,51 @@ package body Awklib.Regex is
       end loop;
       return To_String (Buf);
    end Translate_Escapes;
+
+   --  The bytes of the character beginning at Text (From) that the regexp
+   --  engine reads as one: 0 when Text (From) begins no well-formed one.
+   function Well_Formed_Length (Text : String; From : Positive) return Natural is
+      Length : constant Positive := Awklib.Utf8.Sequence_Length (Text, From);
+   begin
+      if Character'Pos (Text (From)) < 16#80# then
+         return 1;
+      elsif Length = 1
+        or else not Regexp.Validate_UTF_8 (Text (From .. From + Length - 1)).Valid
+      then
+         return 0;
+      end if;
+      return Length;
+   end Well_Formed_Length;
+
+   --  The engine lets no expression match a malformed byte, where awk counts
+   --  one as a character. So it is handed a private-use character of its own
+   --  for each, in the pattern and in the text alike.
+   Stand_In_Base   : constant := 16#10_FF00#;
+   Stand_In_Length : constant := 4;
+
+   --  Text with a stand-in for each malformed byte.
+   function With_Stand_Ins (Text : String) return String is
+      Result : Unbounded_String;
+      I      : Positive := Text'First;
+   begin
+      if Regexp.Validate_UTF_8 (Text).Valid then
+         return Text;
+      end if;
+      while I <= Text'Last loop
+         declare
+            Length : constant Natural := Well_Formed_Length (Text, I);
+         begin
+            if Length = 0 then
+               Append (Result, Awklib.Utf8.Encode (Stand_In_Base + Character'Pos (Text (I))));
+               I := I + 1;
+            else
+               Append (Result, Text (I .. I + Length - 1));
+               I := I + Length;
+            end if;
+         end;
+      end loop;
+      return To_String (Result);
+   end With_Stand_Ins;
 
    use type Regexp.Compile_Status;
    use type Regexp.Match_Status;
@@ -95,11 +141,10 @@ package body Awklib.Regex is
       Cache_Store.Find (Pattern, Comp, Found);
       if not Found then
          --  Compile in UTF-8 mode so ".", classes, and quantifiers match whole
-         --  code points. Matching stays lenient (the match options below are not
-         --  UTF_8_Mode, so no input-validation rejection); the engine's decoder
-         --  tolerates malformed bytes, which an awk program may legitimately see.
+         --  code points. Malformed bytes, which an awk program may legitimately
+         --  see, go in as characters of their own (With_Stand_Ins).
          declare
-            Translated : constant String := Translate_Escapes (Pattern);
+            Translated : constant String := With_Stand_Ins (Translate_Escapes (Pattern));
          begin
             --  Allocated, then each expression compiled into it in turn: an
             --  aggregate of the two was built whole on the stack first, two
@@ -125,7 +170,8 @@ package body Awklib.Regex is
       return Search (Pattern, Text).Matched;
    end Is_Match;
 
-   function Search (Pattern, Text : String; From : Positive := 1) return Match is
+   --  Search in a Text that is well-formed UTF-8.
+   function Search_Well_Formed (Pattern, Text : String; From : Positive) return Match is
       Comp : Comp_Access;
       Ok   : Boolean;
    begin
@@ -175,6 +221,56 @@ package body Awklib.Regex is
          else
             return (Matched => False, others => 0);
          end if;
+      end;
+   end Search_Well_Formed;
+
+   function Search (Pattern, Text : String; From : Positive := 1) return Match is
+   begin
+      if Regexp.Validate_UTF_8 (Text).Valid then
+         return Search_Well_Formed (Pattern, Text, From);
+      end if;
+
+      declare
+         --  Where Offset, one of Text's, is among the stand-ins' text, or the
+         --  other way round: both are read side by side up to it.
+         function Moved (Offset : Positive; To_Stand_Ins : Boolean) return Positive is
+            Here  : Positive := 1;
+            There : Positive := 1;
+         begin
+            while Here <= Text'Length loop
+               declare
+                  Length : constant Natural := Well_Formed_Length (Text, Text'First + Here - 1);
+                  Own    : constant Positive := Positive'Max (Length, 1);
+                  Other  : constant Positive := (if Length = 0 then Stand_In_Length else Length);
+               begin
+                  if To_Stand_Ins and then Offset < Here + Own then
+                     return There + (Offset - Here);
+                  elsif not To_Stand_Ins and then Offset < There + Other then
+                     return (if Length = 0 then Here else Here + (Offset - There));
+                  end if;
+                  Here  := Here + Own;
+                  There := There + Other;
+               end;
+            end loop;
+            return (if To_Stand_Ins then There + (Offset - Here) else Here + (Offset - There));
+         end Moved;
+
+         Found : constant Match :=
+           Search_Well_Formed (Pattern, With_Stand_Ins (Text), Moved (From, To_Stand_Ins => True));
+      begin
+         if not Found.Matched then
+            return Found;
+         end if;
+         declare
+            First : constant Positive := Moved (Found.First, To_Stand_Ins => False);
+         begin
+            return
+              (Matched => True,
+               First   => First,
+               Last    =>
+                 (if Found.Last < Found.First then First - 1
+                  else Moved (Found.Last, To_Stand_Ins => False)));
+         end;
       end;
    end Search;
 
